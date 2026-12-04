@@ -233,15 +233,16 @@ class GSheetToPostgreSQL(BaseOperator):
 
         eng_trg = eng_trg.get_sqlalchemy_engine()
         with eng_trg.connect() as conn_trg:
-            try:
-                with conn_trg.begin():
-                    conn_trg.execute(
-                        text(f'TRUNCATE TABLE "{self.schema}"."{self.table}"')
+            if self.truncate:
+                try:
+                    with conn_trg.begin():
+                        conn_trg.execute(
+                            text(f'TRUNCATE TABLE "{self.schema}"."{self.table}"')
+                        )
+                except ProgrammingError:
+                    self.log.warning(
+                        f"Table={self.table} does not exists, skipping truncate!"
                     )
-            except ProgrammingError:
-                self.log.warning(
-                    f"Table={self.table} does not exists, skipping truncate!"
-                )
 
             with conn_trg.begin():
                 send_sql_func(
