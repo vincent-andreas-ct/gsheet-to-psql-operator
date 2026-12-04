@@ -205,12 +205,18 @@ class GSheetToPostgreSQL(BaseOperator):
             )
 
         # Execute user-defined function (if any)
-        if not callable(self.exec_func):
-            raise TypeError(
-                f"Provided exec_func={type(self.exec_func)!s} not callable!"
-            )
+        try:
+            df = self.exec_func(df)
+        except TypeError:
+            if type(self.exec_func) is type(None):
+                self.log.info("No transformation function, skipping...")
 
-        df = self.exec_func(df)
+            else:
+                self.log.error(
+                    f"Provided exec_func={type(self.exec_func)!s} not callable!"
+                )
+                raise
+
         try:
             send_sql_func = df.to_sql
         except AttributeError as exc:
