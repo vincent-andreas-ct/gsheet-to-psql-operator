@@ -3,10 +3,9 @@ from collections.abc import Callable
 
 import gspread
 import pandas as pd
-from airflow.models import Variable
 from airflow.models.baseoperator import BaseOperator
-from airflow.providers.common.sql.hooks.sql import DbApiHook
-from oauth2client.service_account import ServiceAccountCredentials
+from airflow.providers.google.common.hooks.base_google import GoogleBaseHook
+from airflow.providers.postgres.hooks.postgres import PostgresHook
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 
@@ -52,11 +51,13 @@ def parse_datetime_cols(
     Returns:
         pd.DataFrame: Transformed pandas.DataFrame
     """
-    dtypes = df.dtypes
-    object_cols = dtypes[dtypes == "object"].index.tolist()
+
+    def default_parse(s):
+        return pd.to_datetime(s, errors="coerce")
+
     try:
         for c in dt_cols:
-            df.loc[:, c] = df.loc[:, c].apply(func=dt_func)
+            df.loc[:, c] = df.loc[:, c].apply(func=dt_func or default_parse)
 
         dt_cols_dtypes = df[dt_cols].dtypes
         for c in dt_cols_dtypes[dt_cols_dtypes == "object"].index:
@@ -64,7 +65,7 @@ def parse_datetime_cols(
 
         return df
     except KeyError:
-        logger.error(f"Unknown column={c}! Available columns={object_cols!s}")
+        logger.error(f"Unknown column={c}! Available columns={df.columns.tolist()!s}")
         raise
     except TypeError:
         logger.error(f"Provided datetime function is not callable: {type(dt_func)!s}")
@@ -72,35 +73,14 @@ def parse_datetime_cols(
 
 
 class GSheetToPostgreSQL(BaseOperator):
-    """Transfer spreadsheet data to a postgresql database
-
-    Args:
-        api_key (str): API key of the target spreadsheet.
-            Can be found directly from the URL, for example:
-            https://docs.google.com/spreadsheets/d/<API_KEY>/edit?gid=0#gid=0
-
-        sheet (str): Sheet name of the spreadsheet.
-        schema (str): Target postgresql schema.
-        table (str): Target postgresql table.
-        conn (str): postgresql connection name, must be registered in Airflow.
-        skiprows (int, optional): Number of rows to skip, if headers not start at row 1. Defaults to 0.
-        exec_func (Callable | None, optional): A user-defined function, accepts and returns a pandas.DataFrame. Defaults to None.
-        truncate (bool, optional): Truncate the target postgresql table before inserting. Defaults to True.
-        sanitize_cols (bool, optional): Format the column names of spreadsheet data to snake-case. Defaults to True.
-        datetime_cols (list[str] | None, optional): List of columns to treat as datetime. Defaults to None.
-        parse_datetime_with (Callable | None, optional): A user-defined function, can be ufunc (a NumPy function that applies to the entire pandas.Series)
-            or a Python function that only works on single values. Can't be empty if `datetime_cols` provided. Defaults to None.
-        drop_hidden_cols (bool, optional): Drop hidden columns before storing to target postgresql table. Defaults to False.
-        drop_empty_cols (bool, optional): Drop every column which empty on the entire rows. Defaults to False.
-    """
-
     def __init__(
         self,
         api_key: str,
         sheet: str,
         schema: str,
         table: str,
-        conn: str,
+        psql_conn: str,
+        google_conn: str,
         *args,
         skiprows: int = 0,
         exec_func: Callable | None = None,
@@ -117,7 +97,8 @@ class GSheetToPostgreSQL(BaseOperator):
         self.sheet = sheet
         self.schema = schema
         self.table = table
-        self.conn = conn
+        self.psql_conn = psql_conn
+        self.google_conn = google_conn
         self.skiprows = skiprows
         self.exec_func = exec_func
         self.truncate = truncate
@@ -129,14 +110,8 @@ class GSheetToPostgreSQL(BaseOperator):
 
     def execute(self, context):
         # Define spreadsheet service with gspread
-        gsheet_service = gspread.authorize(
-            credentials=ServiceAccountCredentials.from_json_keyfile_dict(
-                keyfile_dict=Variable.get(
-                    "gsheet_credentials_api_key", deserialize_json=True
-                ),
-                scopes=Variable.get("gsheet_scopes", deserialize_json=True),
-            )
-        )
+        gcp_credentials = GoogleBaseHook(self.google_conn).get_credentials()
+        gsheet_service = gspread.authorize(credentials=gcp_credentials)
 
         # Fetch workbook and worksheet
         workbook = gsheet_service.open_by_key(key=self.api_key)
@@ -222,19 +197,23 @@ class GSheetToPostgreSQL(BaseOperator):
             ) from exc
 
         # Send spreadsheet data to target postgresql table
-        eng_trg = DbApiHook.get_connection(conn_id=self.conn).get_hook()
+        eng_trg = PostgresHook(self.psql_conn)
         if not eng_trg.conn_type == "postgres":
             raise ValueError(
-                f"Target connection={self.conn} is not a postgresql connection! Received: {eng_trg.conn_type!s}"
+                f"Target connection={self.psql_conn} is not a postgresql connection! Received: {eng_trg.conn_type!s}"
             )
 
         eng_trg = eng_trg.get_sqlalchemy_engine()
+        proper_tbl, proper_schema = (
+            eng_trg.dialect.identifier_preparer.quote(self.table),
+            eng_trg.dialect.identifier_preparer.quote(self.schema),
+        )
         with eng_trg.connect() as conn_trg:
             if self.truncate:
                 try:
                     with conn_trg.begin():
                         conn_trg.execute(
-                            text(f'TRUNCATE TABLE "{self.schema}"."{self.table}"')
+                            text(f"TRUNCATE TABLE {proper_schema}.{proper_tbl}")
                         )
                 except ProgrammingError:
                     self.log.warning(
