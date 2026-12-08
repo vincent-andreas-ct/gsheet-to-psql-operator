@@ -29,10 +29,10 @@ def fetch_hidden_cols(worksheet_id: int, workbook: gspread.Spreadsheet) -> list[
         params={
             "fields": "sheets(properties(sheetId),data(columnMetadata(hiddenByUser)))"
         }
-    )
+    ).get("sheets", [])
     for md in workbook_metadata:
         if md["properties"]["sheetId"] == worksheet_id:
-            worksheet_md = md["data"][0].get("columnMetadata")
+            worksheet_md = md["data"][0].get("columnMetadata", [])
             break
 
     return [i for i, c in enumerate(worksheet_md) if c.get("hiddenByUser")]
@@ -73,6 +73,15 @@ def parse_datetime_cols(
 
 
 class GSheetToPostgreSQL(BaseOperator):
+    template_fields = (
+        "api_key",
+        "sheet",
+        "schema",
+        "table",
+        "psql_conn",
+        "google_conn",
+    )
+
     def __init__(
         self,
         api_key: str,
@@ -137,10 +146,13 @@ class GSheetToPostgreSQL(BaseOperator):
             hidden_cols_idx = fetch_hidden_cols(
                 worksheet_id=worksheet.id, workbook=workbook
             )
-            hidden_cols = df.columns[hidden_cols_idx]
             if hidden_cols_idx:
-                self.log.warning(f"Removing columns: {hidden_cols.tolist()!s}")
-                df = df.drop(labels=hidden_cols, axis=1)
+                df_idx_set = set(range(df.shape[1]))
+                keep_idx = df_idx_set.difference(hidden_cols_idx)
+
+                dropped_cols = df.columns[df_idx_set.intersection(hidden_cols_idx)]
+                self.log.warning(f"Removing columns: {dropped_cols.tolist()!s}")
+                df = df.iloc[:, keep_idx].copy()
 
         # Convert column names to snake-case
         if self.sanitize_cols:
@@ -150,16 +162,27 @@ class GSheetToPostgreSQL(BaseOperator):
 
         # Handle duplicate columns
         if not df.columns.is_unique:
-            cols_df = pd.DataFrame({"column_name": df.columns.tolist()})
-            cols_df["count"] = cols_df.groupby(by=["column_name"]).cumcount() + 1
-            duplicate_cols = (
-                cols_df.loc[cols_df["count"] > 1, "column_name"].unique().tolist()
-            )
-            self.log.warning(f"Duplicate columns found! {duplicate_cols!s}")
-            cols_df["new_column_name"] = (
-                cols_df["column_name"] + "_" + cols_df["count"].astype(pd.StringDtype())
-            )
-            df.columns = cols_df["new_column_name"]
+            seen_cols = set()
+            new_cols = []
+            dup_cols = []
+            for c in df.columns:
+                if c not in seen_cols:
+                    seen_cols.add(c)
+                    new_cols.append(c)
+
+                else:
+                    dup_cols.append(c)
+                    suffx = 2
+                    new_col_suffx = f"{c}_{suffx}"
+                    while new_col_suffx in seen_cols:
+                        suffx += 1
+                        new_col_suffx = f"{c}_{suffx}"
+
+                    seen_cols.add(new_col_suffx)
+                    new_cols.append(new_col_suffx)
+
+            self.log.warning(f"Duplicate columns found! {dup_cols}")
+            df.columns = new_cols
 
         # Handle string which has zero length
         dtypes = df.dtypes
@@ -197,7 +220,7 @@ class GSheetToPostgreSQL(BaseOperator):
             ) from exc
 
         # Send spreadsheet data to target postgresql table
-        eng_trg = PostgresHook(self.psql_conn)
+        eng_trg = PostgresHook(postgres_conn_id=self.psql_conn)
         if not eng_trg.conn_type == "postgres":
             raise ValueError(
                 f"Target connection={self.psql_conn} is not a postgresql connection! Received: {eng_trg.conn_type!s}"
@@ -208,10 +231,10 @@ class GSheetToPostgreSQL(BaseOperator):
             eng_trg.dialect.identifier_preparer.quote(self.table),
             eng_trg.dialect.identifier_preparer.quote(self.schema),
         )
-        with eng_trg.connect() as conn_trg:
+        with eng_trg.begin() as conn_trg:
             if self.truncate:
                 try:
-                    with conn_trg.begin():
+                    with conn_trg.begin_nested():
                         conn_trg.execute(
                             text(f"TRUNCATE TABLE {proper_schema}.{proper_tbl}")
                         )
@@ -220,13 +243,12 @@ class GSheetToPostgreSQL(BaseOperator):
                         f"Table={self.table} does not exists, skipping truncate!"
                     )
 
-            with conn_trg.begin():
-                send_sql_func(
-                    name=self.table,
-                    con=conn_trg,
-                    schema=self.schema,
-                    if_exists="append",
-                    index=False,
-                    chunksize=5000,
-                    method="multi",
-                )
+            send_sql_func(
+                name=self.table,
+                con=conn_trg,
+                schema=self.schema,
+                if_exists="append",
+                index=False,
+                chunksize=5000,
+                method="multi",
+            )
