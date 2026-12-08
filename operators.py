@@ -73,6 +73,55 @@ def parse_datetime_cols(
 
 
 class GSheetToPostgreSQL(BaseOperator):
+    """Transfer data from a Google Spreadsheet worksheet into a PostgreSQL table.
+
+    Fetches all values from the target Google Sheet using credentials stored in
+    an Airflow Google Cloud connection, applies optional cleaning and DataFrame
+    transformations, and appends the resulting rows into PostgreSQL within a
+    single transaction (optionally truncating the destination table first).
+
+    Attributes:
+        template_fields (tuple[str, ...]): Airflow Jinja-templated fields
+            (``api_key``, ``sheet``, ``schema``, ``table``, ``psql_conn``,
+            ``google_conn``).
+
+    Args:
+        api_key (str): Spreadsheet ID of the target Google Sheet. Can be found
+            directly in the URL:
+            ``https://docs.google.com/spreadsheets/d/<API_KEY>/edit?gid=0#gid=0``.
+        sheet (str): Worksheet (tab) name inside the spreadsheet.
+        schema (str): Target PostgreSQL schema name.
+        table (str): Target PostgreSQL table name.
+        psql_conn (str): Airflow connection ID for the target PostgreSQL
+            database.
+        google_conn (str): Airflow connection ID for Google authentication
+            used by ``GoogleBaseHook`` (must include Google Sheets access
+            scopes).
+        *args: Additional positional arguments passed to ``BaseOperator``.
+        skiprows (int, optional): Number of leading rows to skip before the
+            header row. Defaults to ``0``.
+        exec_func (Callable | None, optional): Optional user-defined callable
+            that accepts and returns a ``pandas.DataFrame`` for custom
+            transformations prior to loading. Defaults to ``None``.
+        truncate (bool, optional): Whether to execute ``TRUNCATE TABLE`` on the
+            target table before inserting rows. If the table does not exist,
+            truncation is skipped with a warning. Defaults to ``True``.
+        sanitize_cols (bool, optional): Whether to format column names to
+            snake_case via ``sanitize_column_names``. Defaults to ``True``.
+        datetime_cols (list[str] | None, optional): List of column names to
+            convert to datetime dtype. Defaults to ``None``.
+        parse_datetime_with (Callable | None, optional): Optional callable
+            passed to ``pandas.Series.apply`` for columns in ``datetime_cols``.
+            If ``None``, falls back to ``pandas.to_datetime(..., errors="coerce")``.
+            Defaults to ``None``.
+        drop_hidden_cols (bool, optional): Whether to drop columns hidden by the
+            user in the worksheet before loading. Defaults to ``False``.
+        drop_empty_cols (bool, optional): Whether to drop columns where all
+            rows are empty/null. Defaults to ``False``.
+        **kwargs: Additional keyword arguments passed to ``BaseOperator``
+            (such as ``task_id``).
+    """
+
     template_fields = (
         "api_key",
         "sheet",
