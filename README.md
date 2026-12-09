@@ -4,7 +4,7 @@ Custom Airflow Operator to transfer data from Google Spreadsheet to PostgreSQL. 
 <br>PostgreSQL table.
 
 
-### Features
+## Features
 1. Hidden column removal (by reading document metadata).
 2. Empty column removal (if all rows within a column is empty).
 3. Column name formatting to proper `snake-case`.
@@ -17,16 +17,18 @@ Custom Airflow Operator to transfer data from Google Spreadsheet to PostgreSQL. 
 10. Airflow Jinja templating for args: `[api_key, sheet, schema, table, psql_conn, google_conn]`
 
 
-### Requirements
-**Python 3.12**
-<br>`apache-airflow==2.10.5`
-<br>`pandas==2.1.4`
-<br>`SQLAlchemy==1.4.54`
-<br>`apache-airflow-providers-postgres==6.0.0`
-<br>`gspread==6.2.1`
-<br>`apache-airflow-providers-google==12.0.0`
+## Requirements
+| | Version |
+| --- | --- |
+| Python | 3.12 |
+| `apache-airflow` | 2.10.5 |
+| `pandas` | 2.1.4 |
+| `SQLAlchemy` | 1.4.54 |
+| `apache-airflow-providers-postgres` | 6.0.0 |
+| `gspread` | 6.2.1 |
+| `apache-airflow-providers-google` | 12.0.0 |
 
-### Prerequisites for Airflow Connections
+## Prerequisites for Airflow Connections
 * `google_conn` 
 <br>Connection type: `google_cloud_platform`
 <br>Provide the service account JSON in the argument `Keyfile JSON` or `Keyfile Path`
@@ -37,7 +39,7 @@ Custom Airflow Operator to transfer data from Google Spreadsheet to PostgreSQL. 
 <br>Must be able to connect when passed to `PostgresHook`
 
 
-### Parameters Reference (`GSheetToPostgreSQL`)
+## Parameters Reference (`GSheetToPostgreSQL`)
 | Parameter | Type | Default | Templatable | Description |
 | --- | --- | --- | --- | --- |
 | `api_key` | `str` | Required | Yes | Spreadsheet ID from the Google Sheets URL (`/d/<API_KEY>/edit`) |
